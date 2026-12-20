@@ -1699,6 +1699,36 @@ let dietitianHistory = [];
 const LS_DIETITIAN = 'sw_dietitian_conversations_v1';
 let apiKey = null;
 try { apiKey = localStorage.getItem('sw_api_key'); } catch(e){}
+
+// AI keys live only in this device's storage. When a provider rejects the saved key
+// (expired, revoked, mistyped) it's forgotten, so the next AI action asks for a new
+// one instead of failing the same way forever. Account → "Change … key" replaces one
+// on purpose.
+const AI_KEYS = {
+  anthropic: { label: 'Anthropic', storage: 'sw_api_key' },
+  groq:      { label: 'Groq',      storage: 'sw_groq_api_key' },
+};
+class KeyRejectedError extends Error {}
+function setAiKey(provider, value){
+  if(provider === 'anthropic') apiKey = value; else groqApiKey = value;
+  try {
+    if(value) localStorage.setItem(AI_KEYS[provider].storage, value);
+    else localStorage.removeItem(AI_KEYS[provider].storage);
+  } catch(e){}
+}
+// Call right after each provider request. A 401 means the key itself was refused.
+function checkKeyRejected(res, provider){
+  if(res && res.status === 401){
+    setAiKey(provider, null);
+    throw new KeyRejectedError(`your ${AI_KEYS[provider].label} API key was rejected, so it's been cleared from this device. Try again to enter a new one.`);
+  }
+}
+function promptForAiKey(provider){
+  const value = (prompt(`Paste your new ${AI_KEYS[provider].label} API key (stored locally on this device only):`) || '').trim();
+  if(!value) return;
+  setAiKey(provider, value);
+  toast(`${AI_KEYS[provider].label} key updated on this device.`);
+}
 let tasteNotes = []; // array of {id, note}
 let foodLogItems = []; // array of {title, category, recipe} — recipes saved in Food Log, used as ambient context only
 let discoverFeedback = []; // array of {title, category, liked} — thumbs signals from Discover, most recent first
@@ -2323,6 +2353,7 @@ To change a list, end your reply with a line "LISTOPS: " followed by a JSON arra
         messages: apiMessages
       })
     });
+    checkKeyRejected(response, 'anthropic');
     const data = await response.json();
     if(data.error) throw new Error(data.error.message || 'API error');
     const textBlock = (data.content || []).find(c=>c.type==='text');
@@ -2350,7 +2381,7 @@ To change a list, end your reply with a line "LISTOPS: " followed by a JSON arra
     saveActiveConversation();
   } catch(err){
     dietitianHistory.pop();
-    dietitianHistory.push({ role:'assistant', text: "Couldn't reach Claude — check your API key and try again." });
+    dietitianHistory.push({ role:'assistant', text: err instanceof KeyRejectedError ? `Couldn't reach Claude: ${err.message}` : "Couldn't reach Claude — check your API key and try again." });
     renderChatLog();
     saveActiveConversation();
   }
@@ -2577,6 +2608,7 @@ async function generateDiscoverIdeas(){
         messages: [{ role:"user", content: prompt_ }]
       })
     });
+    checkKeyRejected(response, 'anthropic');
     const data = await response.json();
     if(data.error) throw new Error(data.error.message || 'API error');
     if(data.stop_reason === 'refusal') throw new Error("Claude couldn't answer that one — try again.");
@@ -2680,6 +2712,7 @@ async function dislikeDiscoverIdea(i){
         messages: [{ role:"user", content: prompt_ }]
       })
     });
+    checkKeyRejected(response, 'anthropic');
     const data = await response.json();
     if(data.error) throw new Error(data.error.message || 'API error');
     if(data.stop_reason === 'refusal') throw new Error("Claude couldn't answer that one — try again.");
@@ -2688,7 +2721,7 @@ async function dislikeDiscoverIdea(i){
     discoverIdeas[i] = { title: parsed.title, category: parsed.category, blurb: parsed.blurb, saved:false, liked:null };
   } catch(err){
     console.warn('Discover replacement failed:', err);
-    toast('Could not find a replacement — try again.', 'error');
+    toast(err instanceof KeyRejectedError ? 'Could not find a replacement — ' + err.message : 'Could not find a replacement — try again.', 'error');
     idea.replacing = false;
   } finally {
     saveDiscoverFeed();
@@ -2743,6 +2776,7 @@ async function getDiscoverRecipe(i){
         messages: [{ role:"user", content: prompt_ }]
       })
     });
+    checkKeyRejected(response, 'anthropic');
     const data = await response.json();
     if(data.error) throw new Error(data.error.message || 'API error');
     if(data.stop_reason === 'refusal') throw new Error("Claude couldn't answer that one — try again.");
@@ -2813,6 +2847,7 @@ async function surpriseMe(p){
         messages: [{ role: "user", content: prompt_ }]
       })
     });
+    checkKeyRejected(response, 'anthropic');
     const data = await response.json();
     if(data.error) throw new Error(data.error.message || 'API error');
     if(data.stop_reason === 'refusal') throw new Error('the request was declined.');
@@ -3239,6 +3274,7 @@ async function callProfileModel(userText){
       messages:[{ role:'user', content:userText }]
     })
   });
+  checkKeyRejected(res, 'anthropic');
   const data = await res.json();
   if(data.error) throw new Error(data.error.message || 'API error');
   if(data.stop_reason === 'refusal') throw new Error('the request was declined.');
@@ -4202,6 +4238,7 @@ async function generateSuggestions(opts){
         messages: [{ role:"user", content: prompt_ }]
       })
     });
+    checkKeyRejected(response, 'anthropic');
     const data = await response.json();
     if(data.error) throw new Error(data.error.message || 'API error');
     if(data.stop_reason === 'refusal') throw new Error("Claude couldn't answer that one — try again.");
@@ -4431,6 +4468,7 @@ async function handleVideoImport(file){
       headers: { 'Authorization': `Bearer ${groqApiKey}` },
       body: form,
     });
+    checkKeyRejected(res, 'groq');
     const json = await res.json().catch(()=> null);
     if(!res.ok) throw new Error((json && json.error && json.error.message) || `transcription failed (${res.status})`);
     transcript = ((json && json.text) || '').trim();
@@ -4508,6 +4546,7 @@ async function callVideoRecipeModel(transcript, measureOn){
       messages:[{ role:'user', content: prompt_ }],
     })
   });
+  checkKeyRejected(res, 'anthropic');
   const data = await res.json();
   if(data.error) throw new Error(data.error.message || 'API error');
   if(data.stop_reason === 'refusal') throw new Error('the request was declined.');
@@ -4671,7 +4710,11 @@ function openAccountSheet(){
       body.innerHTML = `
         <div class="ask-status">Signed in as <strong></strong>. You stay signed in on this device until you sign out.</div>
         <button class="import-choice-secondary" id="signOutBtn">Sign out</button>
+        <div class="ask-status">AI keys are stored on this device only.</div>
+        <button class="import-choice-secondary" type="button" id="changeAnthropicKeyBtn">Change Anthropic key</button>
+        <button class="import-choice-secondary" type="button" id="changeGroqKeyBtn">Change Groq key</button>
       `;
+      wireKeyButtons(body);
       body.querySelector('strong').textContent = authUser.email || 'your account';
       body.querySelector('#signOutBtn').onclick = signOut;
       return;
@@ -4684,7 +4727,11 @@ function openAccountSheet(){
         <button class="ask-go" id="signInBtn" type="submit">Sign in</button>
         ${authLost ? '<button class="import-choice-secondary" id="staySignedOutBtn" type="button">Continue signed out</button>' : ''}
       </form>
+        <div class="ask-status">AI keys are stored on this device only.</div>
+        <button class="import-choice-secondary" type="button" id="changeAnthropicKeyBtn">Change Anthropic key</button>
+        <button class="import-choice-secondary" type="button" id="changeGroqKeyBtn">Change Groq key</button>
     `;
+    wireKeyButtons(body);
     body.querySelector('#signInForm').onsubmit = (e)=>{ e.preventDefault(); signIn(body); };
     const stay = body.querySelector('#staySignedOutBtn');
     if(stay) stay.onclick = ()=>{
@@ -4694,6 +4741,11 @@ function openAccountSheet(){
       closeSheet();
     };
   });
+}
+
+function wireKeyButtons(body){
+  body.querySelector('#changeAnthropicKeyBtn').onclick = ()=> promptForAiKey('anthropic');
+  body.querySelector('#changeGroqKeyBtn').onclick = ()=> promptForAiKey('groq');
 }
 
 async function signIn(body){

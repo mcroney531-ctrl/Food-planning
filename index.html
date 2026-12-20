@@ -2461,6 +2461,12 @@ async function loadDietitianConversations(){
 // are the same kind of thing from the moment you keep it.
 const LS_DISCOVER = 'sw_discover_feed_v1';
 const DISCOVER_STALE_MS = 7 * 24 * 60 * 60 * 1000; // one week
+// After a failed batch, don't fetch on our own again for a while: the view re-renders
+// after every attempt, so without this a persistent failure (a refusal, an unparseable
+// reply, an outage) retried in a tight loop, each one a request and some of them billed.
+// "Give me more" still works any time.
+const DISCOVER_AUTO_RETRY_MS = 60 * 60 * 1000; // one hour
+let discoverAutoFailedAt = 0;
 let discoverIdeas = [];        // [{title, category, blurb, saved}]
 let discoverGeneratedAt = null;
 let discoverBusy = false;
@@ -2482,7 +2488,7 @@ function renderDiscoverView(){
   if(!el) return;
   const stale = !discoverGeneratedAt || (Date.now() - new Date(discoverGeneratedAt).getTime()) > DISCOVER_STALE_MS;
 
-  if(!discoverIdeas.length && !discoverBusy && stale){
+  if(!discoverIdeas.length && !discoverBusy && stale && Date.now() - discoverAutoFailedAt > DISCOVER_AUTO_RETRY_MS){
     generateDiscoverIdeas();
     return;
   }
@@ -2619,6 +2625,7 @@ async function generateDiscoverIdeas(){
     saveDiscoverFeed();
   } catch(err){
     console.warn('Discover failed:', err);
+    discoverAutoFailedAt = Date.now();
     toast('Could not get ideas — ' + (err.message || 'try again.'), 'error');
   } finally {
     discoverBusy = false;

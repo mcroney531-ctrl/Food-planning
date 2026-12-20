@@ -1,4 +1,4 @@
-const CACHE = 'sunday-setup-v32';
+const CACHE = 'sunday-setup-v33';
 const ASSETS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -17,7 +17,8 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   // Always network-first — never cache live API calls.
   if (e.request.url.includes('supabase.co') ||
-      e.request.url.includes('api.anthropic.com')) {
+      e.request.url.includes('api.anthropic.com') ||
+      e.request.url.includes('api.groq.com')) {
     return;
   }
   // Cache-first for local app assets and pinned CDN libs.
